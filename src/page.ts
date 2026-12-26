@@ -70,7 +70,8 @@ body.${GRAY_CLASS}.${GRAY_CLASS} {
   --text-highlight-bg-rgb: 0, 0, 0;
   --text-selection: rgba(0, 0, 0, 0.14);
 }
-body.${GRAY_CLASS} :is(img, video, canvas, svg:not(.svg-icon)) { filter: grayscale(1); }`;
+body.${GRAY_CLASS} :is(img, video, canvas, svg:not(.svg-icon), .pdf-preview-print-emoji) { filter: grayscale(1); }
+body.${GRAY_CLASS} * { transition: none !important; animation: none !important; accent-color: #666; }`;
 }
 
 /**

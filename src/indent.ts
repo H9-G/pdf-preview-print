@@ -5,11 +5,11 @@
  * are left alone.
  */
 
-const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/;
-const FENCE = /^\s*(`{3,}|~{3,})/;
-const KEEP_AT_START = /^(?:#{1,6}(?:\s|$)|>|\||<|`{3}|~{3}|\$\$|[-*_](?:\s*[-*_]){2,}\s*$)/;
+import { Fence, closesComment, closesFence, closesMath, openFence, opensComment, opensMath, quotedCode } from "./blocks";
 
-const countOf = (s: string, part: string) => s.split(part).length - 1;
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/;
+/** Text that keeps its meaning only at the start of a line; "$$x$$" alone on a line is a formula of its own. */
+const KEEP_AT_START = /^(?:#{1,6}(?:\s|$)|>|\||<|\$\$(?:(?!\$\$).)*\$\$$|[-*_](?:\s*[-*_]){2,}\s*$)/;
 
 /** Width of leading spaces and tabs in columns; a tab goes to the next multiple of `tab`. */
 export function indentWidth(ws: string, tab = 4): number {
@@ -19,52 +19,45 @@ export function indentWidth(ws: string, tab = 4): number {
 }
 
 export function keepIndent(md: string, tab = 4): string {
-  let fence: string | null = null;
+  let fence: Fence | null = null;
   let math = false;
   let comment = false;
   let inList = false;
+  const inQuotedCode = quotedCode();
   return md
     .split(/\r?\n/)
     .map((line) => {
       const t = line.trim();
+      const quoted = inQuotedCode(line);
       if (fence !== null) {
-        const f = FENCE.exec(line);
-        if (f && f[1][0] === fence[0] && f[1].length >= fence.length && t === f[1]) fence = null;
+        if (closesFence(line, fence)) fence = null;
         return line;
       }
       if (math) {
-        if (t.endsWith("$$")) math = false;
+        if (closesMath(line)) math = false;
         return line;
       }
       if (comment) {
-        if (countOf(line, "%%") % 2 === 1) comment = false;
+        if (closesComment(line)) comment = false;
         return line;
       }
       if (t === "") return line; // an empty line does not end a list
-      const f = FENCE.exec(line);
-      if (f) {
-        fence = f[1];
+      const ws = /^[ \t]+/.exec(line);
+      const item = LIST_ITEM.test(line);
+      if (item) inList = true;
+      else if (!ws) inList = false;
+      fence = openFence(line);
+      if (fence) return line;
+      if (opensMath(line)) {
+        math = true;
         return line;
       }
-      if (t.startsWith("$$")) {
-        if (!(t.length > 2 && t.endsWith("$$"))) math = true;
-        return line;
-      }
-      if (countOf(line, "%%") % 2 === 1) {
+      if (!quoted && opensComment(line)) {
         comment = true;
         return line;
       }
-      if (LIST_ITEM.test(line)) {
-        inList = true;
-        return line;
-      }
-      const ws = /^[ \t]+/.exec(line);
-      if (!ws) {
-        inList = false;
-        return line;
-      }
       // Indented lines under a list item belong to the item.
-      if (inList || KEEP_AT_START.test(t)) return line;
+      if (item || !ws || inList || KEEP_AT_START.test(t)) return line;
       return "&nbsp;".repeat(indentWidth(ws[0], tab)) + line.slice(ws[0].length);
     })
     .join("\n");

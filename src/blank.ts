@@ -3,6 +3,8 @@
  * is kept as one more line of space, the way the editor shows it.
  */
 
+import { Fence, closesComment, closesFence, closesMath, openFence, opensComment, opensMath, quotedCode } from "./blocks";
+
 export const BLANK_CLASS = "pdf-preview-print-blank";
 /** Marks a list item or paragraph inside a list that gets space above it (set as padding, see styles.css). */
 export const GAP_CLASS = "pdf-preview-print-gap";
@@ -19,9 +21,10 @@ export interface BlankOptions {
 const isBlank = (line: string) => line.trim() === "";
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/;
 const LIST_START = /^(\s*(?:(?:[-*+]|\d+[.)])\s+(?:\[.\]\s+)?)?)/;
-const FENCE = /^\s*(`{3,}|~{3,})/;
 /** Text that must stay at the very start of its line to keep its meaning. */
-const KEEP_AT_START = /^(?:`{3}|~{3}|\$\$|[#>|<]|[-*_](?:\s*[-*_]){2,}\s*$)/;
+const KEEP_AT_START = /^(?:[#>|<]|[-*_](?:\s*[-*_]){2,}\s*$)/;
+/** Whether the text of a list item must stay at the start of its line: it starts a block or has a meaning there. */
+const staysAtStart = (text: string) => KEEP_AT_START.test(text) || openFence(text) !== null || opensMath(text) || /^\$\$(?:(?!\$\$).)*\$\$\s*$/.test(text);
 
 /** Take the YAML front matter off the start of a note. */
 export function stripFrontmatter(md: string): string {
@@ -39,7 +42,7 @@ const spacer = (extra: number) => `<div class="${BLANK_CLASS}">${"<br>".repeat(e
 function withGap(line: string, extra: number): string | null {
   const start = LIST_START.exec(line)?.[1] ?? "";
   const rest = line.slice(start.length);
-  if (rest.trim() === "" || KEEP_AT_START.test(rest.trimStart())) return null;
+  if (rest.trim() === "" || staysAtStart(rest.trimStart())) return null;
   return `${start}<span class="${GAP_CLASS} ${GAP_CLASS}-${extra}"></span>${rest}`;
 }
 
@@ -84,13 +87,15 @@ function splitMath(body: string[]): string[] | null {
 export function keepBlankLines(md: string, o: BlankOptions = { lists: true, math: true }): string {
   const lines = md.split(/\r?\n/);
   const out: string[] = [];
-  let fence: string | null = null; // the opening ``` or ~~~ of the code block we are in
+  let fence: Fence | null = null; // the opening ``` or ~~~ of the code block we are in
   let comment = false;
+  const inQuotedCode = quotedCode();
   let blanks = 0;
   let prev: string | null = null; // last line with text
 
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i];
+    const quoted = inQuotedCode(line);
     const free = fence === null && !comment;
     if (free && isBlank(line)) {
       blanks++;
@@ -118,13 +123,13 @@ export function keepBlankLines(md: string, o: BlankOptions = { lists: true, math
     }
     blanks = 0;
 
-    // Math block: "$$" alone on a line, up to the next "$$" alone.
-    if (free && line.trim() === "$$") {
+    // Math block: up to the line that ends it. Only one with "$$" alone on its first and last line is split.
+    if (free && opensMath(line)) {
       let end = i + 1;
-      while (end < lines.length && lines[end].trim() !== "$$") end++;
+      while (end < lines.length && !closesMath(lines[end])) end++;
       if (end < lines.length) {
         const body = lines.slice(i + 1, end);
-        const split = o.math && !/^[ \t]/.test(line) ? splitMath(body) : null;
+        const split = o.math && line.trimEnd() === "$$" && lines[end].trim() === "$$" ? splitMath(body) : null;
         out.push(...(split ?? [line, ...body, lines[end]]));
         prev = lines[end];
         i = end;
@@ -135,17 +140,16 @@ export function keepBlankLines(md: string, o: BlankOptions = { lists: true, math
     out.push(line);
     prev = line;
 
-    const f = FENCE.exec(line);
     if (fence !== null) {
-      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && line.trim() === f[1]) fence = null;
+      if (closesFence(line, fence)) fence = null;
       continue;
     }
     if (comment) {
-      if (countOf(line, "%%") % 2 === 1) comment = false;
+      if (closesComment(line)) comment = false;
       continue;
     }
-    if (f) fence = f[1];
-    else if (countOf(line, "%%") % 2 === 1) comment = true;
+    fence = openFence(line);
+    if (!fence && !quoted && opensComment(line)) comment = true;
   }
   return out.join("\n");
 }
@@ -161,18 +165,14 @@ const unquote = (line: string) => line.replace(/^(?:\s*>)+/, "");
 export function listItemGaps(text: string, lineStart: number, lineEnd: number): number[] {
   const lines = linesOf(text);
   const out: number[] = [];
-  let fence: string | null = null;
+  let fence: Fence | null = null;
   for (let i = lineStart; i <= lineEnd && i < lines.length; i++) {
     const line = unquote(lines[i]);
-    const f = FENCE.exec(line);
     if (fence !== null) {
-      if (f && f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
+      if (closesFence(line, fence)) fence = null;
       continue;
     }
-    if (f) {
-      fence = f[1];
-      continue;
-    }
+    fence = openFence(line);
     if (!QUOTED_LIST_ITEM.test(lines[i])) continue;
     let n = 0;
     let j = i - 1;

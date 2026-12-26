@@ -1,6 +1,7 @@
 import { BLANK_CLASS, GAP_CLASS, extraBlankLinesBefore, listItemGaps, spaceBefore, keepBlankLines, stripFrontmatter } from "../src/blank";
 import { indentWidth, keepIndent } from "../src/indent";
 import { allDicts, detectLanguage, tr } from "../src/i18n";
+import { SET_PAGE } from "../src/engine";
 import { folderOf, inFolder, geometry, pageCss, pageNumberContent, pdfOptions, printOptions, safeFileName, GRAY_CLASS } from "../src/page";
 import { DEFAULT_SETTINGS, exportOptionsOf, sanitizeSettings } from "../src/settings";
 
@@ -171,6 +172,13 @@ test("page CSS", () => {
   if (!gray.includes(GRAY_CLASS) || !gray.includes("--font-text-size: 24px") || gray.includes("@bottom-center")) throw new Error(gray);
 });
 
+test("the script that lays out the page can be read, and turns grey only when asked", () => {
+  new Function(`return ${SET_PAGE};`);
+  if (!SET_PAGE.includes("if (d.gray) makeGray();")) throw new Error("grey is not asked for");
+  if (!SET_PAGE.includes("Intl.Segmenter")) throw new Error("a line number can cut an emoji in two");
+  if (SET_PAGE.indexOf("undoGray();") > SET_PAGE.indexOf("makeGray();")) throw new Error("colours are not put back first");
+});
+
 test("page number content", () => {
   eq(pageNumberContent("{page} / {pages}"), 'counter(page) " / " counter(pages)');
   eq(pageNumberContent("Seite {page}"), '"Seite " counter(page)');
@@ -239,6 +247,18 @@ test("all languages have the same keys and placeholders", () => {
       if (ph(v) !== ph((dicts.en as Record<string, string>)[k])) throw new Error(`${lang}.${k} placeholders differ`);
     }
   }
+});
+
+test("lines after one-line math and code, closing lines with text, and blocks in list items are kept", () => {
+  for (const s of ["$$x$$ text", "```a``` text", "$$\nx\n$$ text", "$$\nx\n$$ `$$` text", "%%\nx\n%% `%%`", "- ```\n  a\n  ```\n\nb"]) {
+    eq(keepIndent(`${s}\n  c`), `${s}\n&nbsp;&nbsp;c`);
+  }
+});
+
+test("a %% in code inside a quote does not start a comment", () => {
+  const s = "> ```mermaid\n> %% note\n> ```\n\n\nb";
+  eq(keepIndent(`${s}\n  c`), `${s}\n&nbsp;&nbsp;c`);
+  eq(keepBlankLines(s), s.replace("\n\n\nb", `\n\n\n${spacer(1)}\n\nb`));
 });
 
 test("language detection and translation", () => {

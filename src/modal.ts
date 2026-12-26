@@ -55,6 +55,8 @@ export class ExportModal extends Modal {
   private pdf: Uint8Array | null = null;
   private generation = 0;
   private timer = 0;
+  /** Starts the build that waits for the timer, right away. */
+  private start: (() => void) | null = null;
   private building: Promise<void> = Promise.resolve();
 
   constructor(
@@ -88,6 +90,7 @@ export class ExportModal extends Modal {
   onClose(): void {
     this.generation++;
     window.clearTimeout(this.timer);
+    this.start = null;
     this.engine?.destroy();
     this.engine = null;
     this.contentEl.empty();
@@ -173,16 +176,21 @@ export class ExportModal extends Modal {
     window.clearTimeout(this.timer);
     this.setBusy(true);
     this.statusEl.setText(this.t("building"));
-    this.timer = window.setTimeout(() => {
-      this.building = this.build();
-    }, delay);
+    // The build that is running stops at its next step, and only then the new one starts: both use the same print page.
+    const gen = ++this.generation;
+    this.pdf = null;
+    this.start = () => {
+      window.clearTimeout(this.timer);
+      this.start = null;
+      this.building = this.building.then(() => this.build(gen));
+    };
+    this.timer = window.setTimeout(() => this.start?.(), delay);
   }
 
   /** Render the note if needed, lay it out with the current options, make the PDF and show its pages. */
-  private async build(): Promise<void> {
-    const gen = ++this.generation;
+  private async build(gen: number): Promise<void> {
     const engine = this.engine;
-    if (!engine) return;
+    if (!engine || gen !== this.generation) return;
     try {
       const o = { ...this.opts };
       const key = [o.keepIndent, o.keepBlankLines, o.blankInLists, o.blankInMath, o.showTitle].join("|");
@@ -194,9 +202,10 @@ export class ExportModal extends Modal {
         const n = this.note.value;
         await engine.setContent({ title: n.title, css: this.css, html: `<div class="print">${n.html}</div>`, bodyStyle: bodyStyle() });
         this.loadedKey = key;
+        if (gen !== this.generation) return;
       }
       const numbers = pageNumberContent(this.t("pageNumberFormat"));
-      await engine.setPage(pageCss(o, baseFontPx(), numbers), bodyClass(o.colorMode === "gray"), o.lineNumbers);
+      await engine.setPage(pageCss(o, baseFontPx(), numbers), bodyClass(o.colorMode === "gray"), o.lineNumbers, o.colorMode === "gray");
       if (gen !== this.generation) return;
       const pdf = await engine.pdf(pdfOptions(o));
       if (gen !== this.generation) return;
@@ -243,8 +252,14 @@ export class ExportModal extends Modal {
     }
   }
 
+  /** The PDF made with the options chosen last, or null if it could not be made. */
   private async current(): Promise<Uint8Array | null> {
-    await this.building;
+    let last: Promise<void>;
+    do {
+      this.start?.(); // a change that is still waiting for its turn
+      last = this.building;
+      await last;
+    } while (last !== this.building || this.start);
     return this.pdf;
   }
 
@@ -278,7 +293,13 @@ export class ExportModal extends Modal {
           filters: [{ name: "PDF", extensions: ["pdf"] }],
         });
         if (result.canceled || !result.filePath) return;
-        await writeFile(result.filePath, pdf);
+        // The options may have been changed while the dialog was open.
+        const latest = await this.current();
+        if (!latest) {
+          new Notice(this.t("notSaved"));
+          return;
+        }
+        await writeFile(result.filePath, latest);
         s.lastFolder = folderOf(result.filePath);
         await this.plugin.saveSettings();
         new Notice(this.t("savedTo", { path: result.filePath }));
@@ -295,7 +316,12 @@ export class ExportModal extends Modal {
     const pdf = await this.current();
     if (!pdf || !this.engine) return;
     try {
-      await this.engine.print(printOptions(this.opts));
+      // A new preview or another print waits until this is done: all use the same print page.
+      const engine = this.engine;
+      const options = printOptions(this.opts);
+      const printing = this.building.then(() => engine.print(options));
+      this.building = printing.catch(() => undefined);
+      await printing;
     } catch (e) {
       const msg = errorText(e);
       if (!/cancel/i.test(msg)) new Notice(this.t("printFailed", { msg }));
